@@ -3,8 +3,11 @@ from decimal import Decimal as D
 from unittest import mock
 
 from django.contrib.auth.models import User
+from django.db import connection
 from django.db.models import Sum
+from django.test.utils import CaptureQueriesContext
 from oscar.core.loading import get_class, get_model
+from oscar.core.prices import Price
 from oscar.test import factories
 from rest_framework import status
 from rest_framework.reverse import reverse
@@ -28,12 +31,23 @@ from ..utils import (
 )
 from .base import BaseTest
 
+Benefit = get_model("offer", "Benefit")
+Condition = get_model("offer", "Condition")
+ConditionalOffer = get_model("offer", "ConditionalOffer")
 Order = get_model("order", "Order")
+OrderDiscount = get_model("order", "OrderDiscount")
 OrderLineDiscount = get_model("order", "OrderLineDiscount")
+Range = get_model("offer", "Range")
 Basket = get_model("basket", "Basket")
 PaymentTransaction = get_model("payment", "Transaction")
+Voucher = get_model("voucher", "Voucher")
+VoucherApplication = get_model("voucher", "VoucherApplication")
+Applicator = get_class("offer.applicator", "Applicator")
 Default = get_class("partner.strategy", "Default")
+Free = get_class("shipping.methods", "Free")
 OrderCreator = get_class("order.utils", "OrderCreator")
+FixedPrice = get_class("shipping.methods", "FixedPrice")
+ShippingRepository = get_class("shipping.repository", "Repository")
 
 
 @contextmanager
@@ -4576,3 +4590,655 @@ class CheckoutAPITest(BaseTest):
         order.refresh_from_db()
         self.assertEqual(order.status, "Payment Declined")
         self.assertEqual(Basket.objects.get(id=basket_id).status, "Open")
+
+    def test_capped_voucher_offer_reverted_on_decline_and_reapplied_on_retry(self):
+        self.login(is_staff=False)
+        basket_id = self._prepare_basket()
+        voucher = factories.create_voucher(usage=Voucher.SINGLE_USE)
+        offer = voucher.offers.first()
+        offer.max_discount = D("2.00")
+        offer.max_global_applications = 1
+        offer.save()
+        self._add_voucher(voucher)
+        data = self._get_checkout_data(basket_id)
+        data["payment"] = {
+            "credit-card": {
+                "enabled": True,
+                "pay_balance": True,
+            }
+        }
+        # Attempt 1: discount applies ($10 - $2 = $8), offer hits caps
+        order_resp1 = self._checkout(data)
+        self.assertEqual(order_resp1.status_code, status.HTTP_200_OK)
+        order = Order.objects.get(number=order_resp1.data["number"])
+        self.assertEqual(order.total_incl_tax, D("8.00"))
+        self.assertEqual(order.discounts.count(), 1)
+        offer.refresh_from_db()
+        voucher.refresh_from_db()
+        self.assertEqual(offer.total_discount, D("2.00"))
+        self.assertEqual(offer.num_applications, 1)
+        self.assertEqual(offer.num_orders, 1)
+        self.assertEqual(offer.status, ConditionalOffer.CONSUMED)
+        self.assertEqual(voucher.total_discount, D("2.00"))
+        self.assertEqual(voucher.num_orders, 1)
+        # Decline payment
+        states_resp = self.client.get(order_resp1.data["payment_url"])
+        required_action = states_resp.data["payment_method_states"]["credit-card"]["required_action"]
+        required_action["fields"].append({"key": "deny", "value": True})
+        self._do_payment_step_form_post(required_action)
+        # Counters and offer status must be reverted synchronously on decline
+        order.refresh_from_db()
+        offer.refresh_from_db()
+        voucher.refresh_from_db()
+        self.assertEqual(order.status, "Payment Declined")
+        self.assertEqual(order.discounts.count(), 0)
+        self.assertEqual(order.voucherapplication_set.count(), 0)
+        self.assertEqual(offer.total_discount, D("0.00"))
+        self.assertEqual(offer.num_applications, 0)
+        self.assertEqual(offer.num_orders, 0)
+        self.assertEqual(offer.status, ConditionalOffer.OPEN)
+        self.assertEqual(voucher.total_discount, D("0.00"))
+        self.assertEqual(voucher.num_orders, 0)
+        # Attempt 2: immediate retry must keep the $2 discount and charge $8, not $10
+        order_resp2 = self._checkout(data)
+        self.assertEqual(order_resp2.status_code, status.HTTP_200_OK)
+        self.assertEqual(order_resp2.data["number"], order.number)
+        states_resp = self.client.get(order_resp2.data["payment_url"])
+        self.assertEqual(states_resp.data["payment_method_states"]["credit-card"]["amount"], "8.00")
+        self._do_payment_step_form_post(states_resp.data["payment_method_states"]["credit-card"]["required_action"])
+        states_resp = self.client.get(order_resp2.data["payment_url"])
+        self._do_payment_step_form_post(
+            states_resp.data["payment_method_states"]["credit-card"]["required_action"],
+            extra={"uuid": "5b728222-92d1-43c3-95a1-dfb5d623519f"},
+        )
+        order.refresh_from_db()
+        offer.refresh_from_db()
+        voucher.refresh_from_db()
+        self.assertEqual(order.status, "Authorized")
+        self.assertEqual(order.total_incl_tax, D("8.00"))
+        self.assertEqual(order.discounts.count(), 1)
+        self.assertEqual(order.voucherapplication_set.count(), 1)
+        self.assertEqual(offer.total_discount, D("2.00"))
+        self.assertEqual(offer.num_applications, 1)
+        self.assertEqual(offer.num_orders, 1)
+        self.assertEqual(voucher.total_discount, D("2.00"))
+        self.assertEqual(voucher.num_orders, 1)
+
+    def test_capped_site_offer_reverted_on_decline_and_reapplied_on_retry(self):
+        self.login(is_staff=False)
+        offer = factories.create_offer()
+        offer.max_discount = D("2.00")
+        offer.max_global_applications = 1
+        offer.save()
+        basket_id = self._prepare_basket()
+        data = self._get_checkout_data(basket_id)
+        data["payment"] = {"credit-card": {"enabled": True, "pay_balance": True}}
+        first_resp = self._checkout(data)
+        self.assertEqual(first_resp.status_code, status.HTTP_200_OK)
+        order = Order.objects.get(number=first_resp.data["number"])
+        self.assertEqual(order.total_incl_tax, D("8.00"))
+        offer.refresh_from_db()
+        self.assertEqual(offer.status, ConditionalOffer.CONSUMED)
+        self.assertEqual(offer.total_discount, D("2.00"))
+        _set_order_payment_declined(order, first_resp.wsgi_request)
+        offer.refresh_from_db()
+        self.assertEqual(offer.status, ConditionalOffer.OPEN)
+        self.assertEqual(offer.total_discount, D("0.00"))
+        self.assertEqual(offer.num_applications, 0)
+        self.assertEqual(offer.num_orders, 0)
+        retry_resp = self._checkout(data)
+        self.assertEqual(retry_resp.status_code, status.HTTP_200_OK)
+        order.refresh_from_db()
+        self.assertEqual(order.total_incl_tax, D("8.00"))
+        self.assertEqual(order.discounts.count(), 1)
+
+    def test_suspended_offer_stays_suspended_after_payment_decline(self):
+        self.login(is_staff=False)
+        offer = factories.create_offer()
+        offer.max_discount = D("2.00")
+        offer.save()
+        basket_id = self._prepare_basket()
+        data = self._get_checkout_data(basket_id)
+        data["payment"] = {"credit-card": {"enabled": True, "pay_balance": True}}
+        order_resp = self._checkout(data)
+        self.assertEqual(order_resp.status_code, status.HTTP_200_OK)
+        order = Order.objects.get(number=order_resp.data["number"])
+        offer.refresh_from_db()
+        offer.suspend()
+        _set_order_payment_declined(order, order_resp.wsgi_request)
+        offer.refresh_from_db()
+        self.assertEqual(offer.status, ConditionalOffer.SUSPENDED)
+        self.assertEqual(offer.total_discount, D("0.00"))
+        self.assertEqual(offer.num_applications, 0)
+        self.assertEqual(offer.num_orders, 0)
+
+    def test_unapplied_voucher_not_burned_on_place_order_or_retry(self):
+        user = self.login(is_staff=False)
+        basket_id = self._prepare_basket()
+        voucher = factories.create_voucher(usage=Voucher.SINGLE_USE)
+        offer = voucher.offers.first()
+        # Require 5 items so the offer condition is not satisfied by our 1-item basket
+        offer.condition.value = 5
+        offer.condition.save()
+        # Attach voucher directly to the basket (as happens when a basket is edited
+        # or an offer cap is exhausted between voucher entry and checkout).
+        basket = Basket.objects.get(pk=basket_id)
+        basket.vouchers.add(voucher)
+        data = self._get_checkout_data(basket_id)
+        data["payment"] = {"credit-card": {"enabled": True, "pay_balance": True}}
+        # Initial checkout (OrderCreatorMixin.place_order) must not burn the voucher
+        first_resp = self._checkout(data)
+        self.assertEqual(first_resp.status_code, status.HTTP_200_OK)
+        order = Order.objects.get(number=first_resp.data["number"])
+        self.assertEqual(order.total_incl_tax, D("10.00"))
+        self.assertEqual(order.discounts.count(), 0)
+        self.assertEqual(order.voucherapplication_set.count(), 0)
+        voucher.refresh_from_db()
+        self.assertEqual(voucher.num_orders, 0)
+        self.assertEqual(voucher.total_discount, D("0.00"))
+        self.assertTrue(voucher.is_available_to_user(user)[0])
+        # Decline and retry (OrderUpdater.update_order) must also not burn the voucher
+        _set_order_payment_declined(order, first_resp.wsgi_request)
+        retry_resp = self._checkout(data)
+        self.assertEqual(retry_resp.status_code, status.HTTP_200_OK)
+        order.refresh_from_db()
+        self.assertEqual(order.discounts.count(), 0)
+        self.assertEqual(order.voucherapplication_set.count(), 0)
+        voucher.refresh_from_db()
+        self.assertEqual(voucher.num_orders, 0)
+        self.assertEqual(voucher.total_discount, D("0.00"))
+        self.assertTrue(voucher.is_available_to_user(user)[0])
+
+    def test_voucher_decline_reverts_totals_via_update_without_calling_save(self):
+        self.login(is_staff=False)
+        basket_id = self._prepare_basket()
+        voucher = factories.create_voucher()
+        self._add_voucher(voucher)
+        data = self._get_checkout_data(basket_id)
+        data["payment"] = {"credit-card": {"enabled": True, "pay_balance": True}}
+        order_resp = self._checkout(data)
+        self.assertEqual(order_resp.status_code, status.HTTP_200_OK)
+        order = Order.objects.get(number=order_resp.data["number"])
+        voucher.refresh_from_db()
+        self.assertEqual(voucher.num_orders, 1)
+        self.assertEqual(voucher.total_discount, D("2.00"))
+        with mock.patch.object(Voucher, "save", side_effect=AssertionError("Voucher.save() should not be called")):
+            _set_order_payment_declined(order, order_resp.wsgi_request)
+        voucher.refresh_from_db()
+        self.assertEqual(voucher.num_orders, 0)
+        self.assertEqual(voucher.total_discount, D("0.00"))
+
+    def test_voucher_decline_reverts_parent_counters_without_double_decrement(self):
+        user = self.login(is_staff=False)
+        parent_voucher = factories.VoucherFactory(name="Parent", code="PARENTCODE")
+        child_voucher = factories.create_voucher(name="Child", code="CHILDCODE")
+        parent_voucher.num_orders = 2
+        parent_voucher.total_discount = D("5.00")
+        parent_voucher.save()
+        basket_id = self._prepare_basket()
+        self._add_voucher(child_voucher)
+        data = self._get_checkout_data(basket_id)
+        data["payment"] = {"credit-card": {"enabled": True, "pay_balance": True}}
+        order_resp = self._checkout(data)
+        self.assertEqual(order_resp.status_code, status.HTTP_200_OK)
+        order = Order.objects.get(number=order_resp.data["number"])
+        # Simulate a parent/child voucher where both parent and child
+        # have a VoucherApplication on the order, while only the child has an OrderDiscount.
+        VoucherApplication.objects.create(voucher=parent_voucher, order=order, user=user)
+        with mock.patch.object(
+            Voucher,
+            "parent_id",
+            new=property(lambda v: parent_voucher.pk if v.pk == child_voucher.pk else None),
+            create=True,
+        ):
+            _set_order_payment_declined(order, order_resp.wsgi_request)
+        parent_voucher.refresh_from_db()
+        child_voucher.refresh_from_db()
+        # Parent num_orders decremented once (2 -> 1), not twice; parent total_discount is left untouched
+        self.assertEqual(parent_voucher.num_orders, 1)
+        self.assertEqual(parent_voucher.total_discount, D("5.00"))
+        self.assertEqual(child_voucher.num_orders, 0)
+        self.assertEqual(child_voucher.total_discount, D("0.00"))
+
+    def test_voucher_decline_reverts_parent_counters_when_only_child_has_application(self):
+        self.login(is_staff=False)
+        parent_voucher = factories.VoucherFactory(name="Parent Only", code="PARENTONLY")
+        child_voucher = factories.create_voucher(name="Child Only", code="CHILDONLY")
+        parent_voucher.num_orders = 2
+        parent_voucher.total_discount = D("5.00")
+        parent_voucher.save()
+        basket_id = self._prepare_basket()
+        self._add_voucher(child_voucher)
+        data = self._get_checkout_data(basket_id)
+        data["payment"] = {"credit-card": {"enabled": True, "pay_balance": True}}
+        order_resp = self._checkout(data)
+        self.assertEqual(order_resp.status_code, status.HTTP_200_OK)
+        order = Order.objects.get(number=order_resp.data["number"])
+        with mock.patch.object(
+            Voucher,
+            "parent_id",
+            new=property(lambda v: parent_voucher.pk if v.pk == child_voucher.pk else None),
+            create=True,
+        ):
+            _set_order_payment_declined(order, order_resp.wsgi_request)
+        parent_voucher.refresh_from_db()
+        child_voucher.refresh_from_db()
+        # Only child had a VoucherApplication, so parent num_orders is decremented once; parent total_discount is untouched
+        self.assertEqual(parent_voucher.num_orders, 1)
+        self.assertEqual(parent_voucher.total_discount, D("5.00"))
+        self.assertEqual(child_voucher.num_orders, 0)
+        self.assertEqual(child_voucher.total_discount, D("0.00"))
+
+    def test_duplicate_decline_with_stale_order_does_not_double_revert_or_duplicate_status_change(self):
+        self.login(is_staff=False)
+        voucher = factories.create_voucher(usage=Voucher.MULTI_USE)
+        offer = voucher.offers.first()
+        # Seed prior usage from an earlier order so a double-decrement would be detectable
+        offer.num_applications = 1
+        offer.num_orders = 1
+        offer.total_discount = D("2.00")
+        offer.save()
+        voucher.num_orders = 1
+        voucher.total_discount = D("2.00")
+        voucher.save()
+        basket_id = self._prepare_basket()
+        self._add_voucher(voucher)
+        data = self._get_checkout_data(basket_id)
+        data["payment"] = {"credit-card": {"enabled": True, "pay_balance": True}}
+        order_resp = self._checkout(data)
+        self.assertEqual(order_resp.status_code, status.HTTP_200_OK)
+        # Two in-memory handles both showing Pending (as two concurrent requests would hold)
+        order_handle_1 = Order.objects.get(number=order_resp.data["number"])
+        order_handle_2 = Order.objects.get(number=order_resp.data["number"])
+        self.assertEqual(order_handle_1.status, "Pending")
+        self.assertEqual(order_handle_2.status, "Pending")
+        _set_order_payment_declined(order_handle_1, order_resp.wsgi_request)
+        _set_order_payment_declined(order_handle_2, order_resp.wsgi_request)
+        offer.refresh_from_db()
+        voucher.refresh_from_db()
+        self.assertEqual(order_handle_2.status, "Payment Declined")
+        self.assertEqual(order_handle_1.status_changes.count(), 1)
+        self.assertEqual(offer.num_applications, 1)
+        self.assertEqual(offer.num_orders, 1)
+        self.assertEqual(offer.total_discount, D("2.00"))
+        self.assertEqual(voucher.num_orders, 1)
+        self.assertEqual(voucher.total_discount, D("2.00"))
+
+    def test_checkout_decline_and_retry_share_voucher_and_offer_pk_lock_order(self):
+        self.login(is_staff=False)
+        all_products = Range.objects.create(name="Lock order range", includes_all_products=True)
+        # Create two site offers and two voucher offers whose priority (and voucher
+        # -date_created) order is the reverse of their ascending primary-key order.
+        site_offer_1 = ConditionalOffer.objects.create(
+            name="Lock site offer 1",
+            offer_type=ConditionalOffer.SITE,
+            exclusive=False,
+            priority=0,
+            condition=Condition.objects.create(range=all_products, type=Condition.COUNT, value=1),
+            benefit=Benefit.objects.create(range=all_products, type=Benefit.FIXED, value=D("1.00")),
+        )
+        site_offer_2 = ConditionalOffer.objects.create(
+            name="Lock site offer 2",
+            offer_type=ConditionalOffer.SITE,
+            exclusive=False,
+            priority=20,
+            condition=Condition.objects.create(range=all_products, type=Condition.COUNT, value=1),
+            benefit=Benefit.objects.create(range=all_products, type=Benefit.FIXED, value=D("1.00")),
+        )
+        voucher_offer_1 = ConditionalOffer.objects.create(
+            name="Lock voucher offer 1",
+            offer_type=ConditionalOffer.VOUCHER,
+            exclusive=False,
+            priority=0,
+            condition=Condition.objects.create(range=all_products, type=Condition.COUNT, value=1),
+            benefit=Benefit.objects.create(range=all_products, type=Benefit.FIXED, value=D("1.00")),
+        )
+        voucher_offer_2 = ConditionalOffer.objects.create(
+            name="Lock voucher offer 2",
+            offer_type=ConditionalOffer.VOUCHER,
+            exclusive=False,
+            priority=10,
+            condition=Condition.objects.create(range=all_products, type=Condition.COUNT, value=1),
+            benefit=Benefit.objects.create(range=all_products, type=Benefit.FIXED, value=D("1.00")),
+        )
+        voucher_1 = factories.VoucherFactory(name="Lock Voucher 1", code="LOCKV1", usage=Voucher.MULTI_USE)
+        voucher_1.offers.add(voucher_offer_1)
+        voucher_2 = factories.VoucherFactory(name="Lock Voucher 2", code="LOCKV2", usage=Voucher.MULTI_USE)
+        voucher_2.offers.add(voucher_offer_2)
+        self.assertLess(voucher_1.pk, voucher_2.pk)
+        self.assertLess(site_offer_1.pk, site_offer_2.pk)
+        basket_id = self._prepare_basket()
+        self._add_voucher(voucher_1)
+        self._add_voucher(voucher_2)
+        data = self._get_checkout_data(basket_id)
+        data["payment"] = {"credit-card": {"enabled": True, "pay_balance": True}}
+        voucher_table = f'"{Voucher._meta.db_table}"'
+        offer_table = f'"{ConditionalOffer._meta.db_table}"'
+        order_table = f'"{Order._meta.db_table}"'
+
+        def _find_pk_for_update(sql_list, table):
+            return [i for i, sql in enumerate(sql_list) if f"FROM {table}" in sql and f'ORDER BY {table}."id" ASC' in sql and "FOR UPDATE" in sql]
+
+        # 1. Checkout: Voucher (pk ASC) -> ConditionalOffer (pk ASC) -> ConditionalOffer UPDATE
+        with CaptureQueriesContext(connection) as checkout_queries:
+            order_resp = self._checkout(data)
+        self.assertEqual(order_resp.status_code, status.HTTP_200_OK)
+        order = Order.objects.get(number=order_resp.data["number"])
+        self.assertEqual(order.discounts.count(), 4)
+        checkout_sql = [q["sql"] for q in checkout_queries]
+        v_locks = _find_pk_for_update(checkout_sql, voucher_table)
+        o_locks = _find_pk_for_update(checkout_sql, offer_table)
+        o_updates = [i for i, sql in enumerate(checkout_sql) if f"UPDATE {offer_table}" in sql]
+        self.assertTrue(v_locks, f"Expected Voucher pk-ordered FOR UPDATE on checkout: {checkout_sql}")
+        self.assertTrue(o_locks, f"Expected ConditionalOffer pk-ordered FOR UPDATE on checkout: {checkout_sql}")
+        self.assertTrue(o_updates)
+        self.assertLess(v_locks[0], o_locks[0])
+        self.assertLess(o_locks[0], o_updates[0])
+        # 2. Decline: Order lock -> Voucher (pk ASC) -> ConditionalOffer UPDATEs in ascending offer_id order
+        with CaptureQueriesContext(connection) as decline_queries:
+            _set_order_payment_declined(order, order_resp.wsgi_request)
+        decline_sql = [q["sql"] for q in decline_queries]
+        d_order_locks = [i for i, sql in enumerate(decline_sql) if f"FROM {order_table}" in sql and "FOR UPDATE" in sql]
+        d_v_locks = _find_pk_for_update(decline_sql, voucher_table)
+        d_o_updates = [i for i, sql in enumerate(decline_sql) if f"UPDATE {offer_table}" in sql and 'SET "num_applications"' in sql]
+        self.assertTrue(d_order_locks)
+        self.assertTrue(d_v_locks, f"Expected Voucher pk-ordered FOR UPDATE on decline: {decline_sql}")
+        self.assertEqual(len(d_o_updates), 4)
+        self.assertLess(d_order_locks[0], d_v_locks[0])
+        self.assertLess(d_v_locks[0], d_o_updates[0])
+        expected_offer_pks = sorted([site_offer_1.pk, site_offer_2.pk, voucher_offer_1.pk, voucher_offer_2.pk])
+        for update_idx, expected_pk in zip(d_o_updates, expected_offer_pks, strict=True):
+            self.assertIn(f"= {expected_pk}", decline_sql[update_idx])
+        # 3. Retry: Order lock -> Voucher (pk ASC) -> ConditionalOffer (pk ASC) -> ConditionalOffer UPDATE
+        with CaptureQueriesContext(connection) as retry_queries:
+            retry_resp = self._checkout(data)
+        self.assertEqual(retry_resp.status_code, status.HTTP_200_OK)
+        retry_sql = [q["sql"] for q in retry_queries]
+        r_order_locks = [i for i, sql in enumerate(retry_sql) if f"FROM {order_table}" in sql and "FOR UPDATE" in sql]
+        r_v_locks = _find_pk_for_update(retry_sql, voucher_table)
+        r_o_locks = _find_pk_for_update(retry_sql, offer_table)
+        r_o_updates = [i for i, sql in enumerate(retry_sql) if f"UPDATE {offer_table}" in sql]
+        self.assertTrue(r_order_locks)
+        self.assertTrue(r_v_locks, f"Expected Voucher pk-ordered FOR UPDATE on retry: {retry_sql}")
+        self.assertTrue(r_o_locks, f"Expected ConditionalOffer pk-ordered FOR UPDATE on retry: {retry_sql}")
+        self.assertTrue(r_o_updates)
+        self.assertLess(r_order_locks[0], r_v_locks[0])
+        self.assertLess(r_v_locks[0], r_o_locks[0])
+        self.assertLess(r_o_locks[0], r_o_updates[0])
+
+    def test_checkout_and_decline_lock_parent_voucher_in_pk_order(self):
+        self.login(is_staff=False)
+        parent_voucher = factories.VoucherFactory(name="Lock Parent", code="LOCKPARENT")
+        child_voucher = factories.create_voucher(name="Lock Child", code="LOCKCHILD")
+        self.assertLess(parent_voucher.pk, child_voucher.pk)
+        basket_id = self._prepare_basket()
+        self._add_voucher(child_voucher)
+        data = self._get_checkout_data(basket_id)
+        data["payment"] = {"credit-card": {"enabled": True, "pay_balance": True}}
+        voucher_table = f'"{Voucher._meta.db_table}"'
+        offer_table = f'"{ConditionalOffer._meta.db_table}"'
+        with mock.patch.object(
+            Voucher,
+            "parent_id",
+            new=property(lambda v: parent_voucher.pk if v.pk == child_voucher.pk else None),
+            create=True,
+        ):
+            with CaptureQueriesContext(connection) as checkout_queries:
+                order_resp = self._checkout(data)
+            self.assertEqual(order_resp.status_code, status.HTTP_200_OK)
+            order = Order.objects.get(number=order_resp.data["number"])
+            with CaptureQueriesContext(connection) as decline_queries:
+                _set_order_payment_declined(order, order_resp.wsgi_request)
+        for label, captured in (("checkout", checkout_queries), ("decline", decline_queries)):
+            sql_list = [q["sql"] for q in captured]
+            v_lock_queries = [
+                (i, sql)
+                for i, sql in enumerate(sql_list)
+                if f"FROM {voucher_table}" in sql and f'ORDER BY {voucher_table}."id" ASC' in sql and "FOR UPDATE" in sql
+            ]
+            o_touch_indices = [i for i, sql in enumerate(sql_list) if f"UPDATE {offer_table}" in sql or (f"FROM {offer_table}" in sql and "FOR UPDATE" in sql)]
+            self.assertTrue(v_lock_queries, f"Expected Voucher pk-ordered FOR UPDATE on {label}: {sql_list}")
+            lock_idx, lock_sql = v_lock_queries[0]
+            self.assertIn(str(parent_voucher.pk), lock_sql)
+            self.assertIn(str(child_voucher.pk), lock_sql)
+            self.assertTrue(o_touch_indices)
+            self.assertLess(lock_idx, o_touch_indices[0])
+
+    def test_multi_offer_with_frequency_and_shipping_discount_reverted_on_decline(self):
+        self.login(is_staff=False)
+        all_products = Range.objects.create(name="All products", includes_all_products=True)
+        # Offer 1: applies once per item (frequency == 2 on qty 2), hits max_global_applications=2
+        multi_app_offer = ConditionalOffer.objects.create(
+            name="Multi-application offer",
+            offer_type=ConditionalOffer.SITE,
+            exclusive=False,
+            max_global_applications=2,
+            condition=Condition.objects.create(range=all_products, type=Condition.COUNT, value=1),
+            benefit=Benefit.objects.create(
+                range=all_products,
+                type=Benefit.FIXED,
+                value=D("2.00"),
+                max_affected_items=1,
+            ),
+        )
+        # Offer 2: second distinct basket offer backed by a voucher
+        second_offer = ConditionalOffer.objects.create(
+            name="Second basket offer",
+            offer_type=ConditionalOffer.VOUCHER,
+            exclusive=False,
+            max_discount=D("3.00"),
+            condition=Condition.objects.create(range=all_products, type=Condition.COUNT, value=1),
+            benefit=Benefit.objects.create(range=all_products, type=Benefit.FIXED, value=D("3.00")),
+        )
+        voucher = factories.VoucherFactory(name="Second offer voucher", code="SECOND3", usage=Voucher.SINGLE_USE)
+        voucher.offers.add(second_offer)
+        # Offer 3: shipping discount offer ($5 off $8 shipping)
+        shipping_offer = ConditionalOffer.objects.create(
+            name="Shipping offer",
+            offer_type=ConditionalOffer.SITE,
+            exclusive=False,
+            max_discount=D("5.00"),
+            condition=Condition.objects.create(range=all_products, type=Condition.COUNT, value=1),
+            benefit=Benefit.objects.create(range=all_products, type=Benefit.SHIPPING_ABSOLUTE, value=D("5.00")),
+        )
+        basket_id = self._get_basket_id()
+        product = self._create_product(price=D("10.00"))
+        resp = self._add_to_basket(product.id, quantity=2)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self._add_voucher(voucher)
+        data = self._get_checkout_data(basket_id)
+        data["payment"] = {"credit-card": {"enabled": True, "pay_balance": True}}
+        paid_shipping = (FixedPrice(charge_excl_tax=D("8.00"), charge_incl_tax=D("8.00")),)
+        with mock.patch.object(ShippingRepository, "methods", paid_shipping):
+            first_resp = self._checkout(data)
+            self.assertEqual(first_resp.status_code, status.HTTP_200_OK)
+            order = Order.objects.get(number=first_resp.data["number"])
+            # $20 subtotal - $4 (freq=2) - $3 (voucher) + ($8 shipping - $5 shipping offer) = $16.00
+            self.assertEqual(order.total_incl_tax, D("16.00"))
+            self.assertEqual(order.discounts.count(), 3)
+            self.assertEqual(order.discounts.get(offer_id=multi_app_offer.pk).frequency, 2)
+            self.assertEqual(order.discounts.get(offer_id=shipping_offer.pk).category, OrderDiscount.SHIPPING)
+            multi_app_offer.refresh_from_db()
+            second_offer.refresh_from_db()
+            shipping_offer.refresh_from_db()
+            voucher.refresh_from_db()
+            self.assertEqual(multi_app_offer.num_applications, 2)
+            self.assertEqual(multi_app_offer.num_orders, 1)
+            self.assertEqual(multi_app_offer.total_discount, D("4.00"))
+            self.assertEqual(multi_app_offer.status, ConditionalOffer.CONSUMED)
+            self.assertEqual(second_offer.num_applications, 1)
+            self.assertEqual(second_offer.total_discount, D("3.00"))
+            self.assertEqual(second_offer.status, ConditionalOffer.CONSUMED)
+            self.assertEqual(shipping_offer.num_applications, 1)
+            self.assertEqual(shipping_offer.total_discount, D("5.00"))
+            self.assertEqual(shipping_offer.status, ConditionalOffer.CONSUMED)
+            self.assertEqual(voucher.num_orders, 1)
+            self.assertEqual(voucher.total_discount, D("3.00"))
+            _set_order_payment_declined(order, first_resp.wsgi_request)
+            multi_app_offer.refresh_from_db()
+            second_offer.refresh_from_db()
+            shipping_offer.refresh_from_db()
+            voucher.refresh_from_db()
+            self.assertEqual(order.discounts.count(), 0)
+            self.assertEqual(order.voucherapplication_set.count(), 0)
+            # num_applications must revert by full frequency (2 -> 0), not just 1
+            self.assertEqual(multi_app_offer.num_applications, 0)
+            self.assertEqual(multi_app_offer.num_orders, 0)
+            self.assertEqual(multi_app_offer.total_discount, D("0.00"))
+            self.assertEqual(multi_app_offer.status, ConditionalOffer.OPEN)
+            self.assertEqual(second_offer.num_applications, 0)
+            self.assertEqual(second_offer.num_orders, 0)
+            self.assertEqual(second_offer.total_discount, D("0.00"))
+            self.assertEqual(second_offer.status, ConditionalOffer.OPEN)
+            self.assertEqual(shipping_offer.num_applications, 0)
+            self.assertEqual(shipping_offer.num_orders, 0)
+            self.assertEqual(shipping_offer.total_discount, D("0.00"))
+            self.assertEqual(shipping_offer.status, ConditionalOffer.OPEN)
+            self.assertEqual(voucher.num_orders, 0)
+            self.assertEqual(voucher.total_discount, D("0.00"))
+            # Immediate retry must re-apply all three offers with the same totals
+            retry_resp = self._checkout(data)
+            self.assertEqual(retry_resp.status_code, status.HTTP_200_OK)
+            order.refresh_from_db()
+            self.assertEqual(order.total_incl_tax, D("16.00"))
+            self.assertEqual(order.discounts.count(), 3)
+            self.assertEqual(order.discounts.get(offer_id=multi_app_offer.pk).frequency, 2)
+            multi_app_offer.refresh_from_db()
+            second_offer.refresh_from_db()
+            shipping_offer.refresh_from_db()
+            voucher.refresh_from_db()
+            self.assertEqual(multi_app_offer.num_applications, 2)
+            self.assertEqual(multi_app_offer.total_discount, D("4.00"))
+            self.assertEqual(second_offer.num_applications, 1)
+            self.assertEqual(second_offer.total_discount, D("3.00"))
+            self.assertEqual(shipping_offer.num_applications, 1)
+            self.assertEqual(shipping_offer.total_discount, D("5.00"))
+            self.assertEqual(voucher.num_orders, 1)
+            self.assertEqual(voucher.total_discount, D("3.00"))
+
+    def test_zero_shipping_discount_voucher_not_burned_on_place_order_or_retry(self):
+        user = self.login(is_staff=False)
+        all_products = Range.objects.create(name="All products shipping", includes_all_products=True)
+        shipping_offer = ConditionalOffer.objects.create(
+            name="Free shipping voucher offer",
+            offer_type=ConditionalOffer.VOUCHER,
+            condition=Condition.objects.create(range=all_products, type=Condition.COUNT, value=1),
+            benefit=Benefit.objects.create(range=all_products, type=Benefit.SHIPPING_ABSOLUTE, value=D("5.00")),
+        )
+        voucher = factories.VoucherFactory(name="Zero shipping voucher", code="FREESHIP0", usage=Voucher.SINGLE_USE)
+        voucher.offers.add(shipping_offer)
+        # Default sandbox shipping method is Free ($0.00), so the shipping voucher yields $0 discount
+        basket_id = self._prepare_basket()
+        self._add_voucher(voucher)
+        data = self._get_checkout_data(basket_id)
+        data["payment"] = {"credit-card": {"enabled": True, "pay_balance": True}}
+        # Initial checkout (OrderCreatorMixin.place_order) must not burn the voucher
+        first_resp = self._checkout(data)
+        self.assertEqual(first_resp.status_code, status.HTTP_200_OK)
+        order = Order.objects.get(number=first_resp.data["number"])
+        self.assertEqual(order.total_incl_tax, D("10.00"))
+        self.assertEqual(order.discounts.count(), 0)
+        self.assertEqual(order.voucherapplication_set.count(), 0)
+        voucher.refresh_from_db()
+        shipping_offer.refresh_from_db()
+        self.assertEqual(voucher.num_orders, 0)
+        self.assertEqual(voucher.total_discount, D("0.00"))
+        self.assertEqual(shipping_offer.num_applications, 0)
+        self.assertEqual(shipping_offer.num_orders, 0)
+        self.assertTrue(voucher.is_available_to_user(user)[0])
+        # Decline and retry (OrderUpdater.update_order) must also not burn the voucher
+        _set_order_payment_declined(order, first_resp.wsgi_request)
+        retry_resp = self._checkout(data)
+        self.assertEqual(retry_resp.status_code, status.HTTP_200_OK)
+        order.refresh_from_db()
+        self.assertEqual(order.total_incl_tax, D("10.00"))
+        self.assertEqual(order.discounts.count(), 0)
+        self.assertEqual(order.voucherapplication_set.count(), 0)
+        voucher.refresh_from_db()
+        shipping_offer.refresh_from_db()
+        self.assertEqual(voucher.num_orders, 0)
+        self.assertEqual(voucher.total_discount, D("0.00"))
+        self.assertEqual(shipping_offer.num_applications, 0)
+        self.assertEqual(shipping_offer.num_orders, 0)
+        self.assertTrue(voucher.is_available_to_user(user)[0])
+
+    def test_record_order_discounts_refreshes_stale_offer_and_voucher_counters(self):
+        user = self.login(is_staff=False)
+        voucher = factories.create_voucher(usage=Voucher.MULTI_USE)
+        offer = voucher.offers.first()
+        offer.max_global_applications = 2
+        offer.num_applications = 1
+        offer.num_orders = 1
+        offer.total_discount = D("2.00")
+        offer.save()
+        voucher.num_orders = 1
+        voucher.total_discount = D("2.00")
+        voucher.save()
+        basket_id = self._prepare_basket()
+        self._add_voucher(voucher)
+        basket = Basket.objects.get(pk=basket_id)
+        basket.strategy = Default()
+        Applicator().apply(basket, user)
+        # Simulate a concurrent decline committing its counter reversal after
+        # offers were applied to this basket, before place_order locks the rows.
+        ConditionalOffer.objects.filter(pk=offer.pk).update(
+            num_applications=0,
+            num_orders=0,
+            total_discount=D("0.00"),
+            status=ConditionalOffer.OPEN,
+        )
+        Voucher.objects.filter(pk=voucher.pk).update(
+            num_orders=0,
+            total_discount=D("0.00"),
+        )
+        shipping_method = Free()
+        shipping_charge = shipping_method.calculate(basket)
+        total = Price(currency=basket.currency, excl_tax=basket.total_excl_tax, incl_tax=basket.total_incl_tax)
+        OrderCreator().place_order(
+            basket=basket,
+            total=total,
+            shipping_method=shipping_method,
+            shipping_charge=shipping_charge,
+            user=user,
+        )
+        offer.refresh_from_db()
+        voucher.refresh_from_db()
+        # Counters must reflect the concurrent reversal (0 + 1 = 1), not stale 1 + 1 = 2
+        self.assertEqual(offer.num_applications, 1)
+        self.assertEqual(offer.num_orders, 1)
+        self.assertEqual(offer.total_discount, D("2.00"))
+        self.assertEqual(offer.status, ConditionalOffer.OPEN)
+        self.assertEqual(voucher.num_orders, 1)
+        self.assertEqual(voucher.total_discount, D("2.00"))
+
+    def test_decline_with_stale_order_handle_preserves_retry_updates(self):
+        self.login(is_staff=False)
+        basket_id = self._prepare_basket()
+        data = self._get_checkout_data(basket_id)
+        data["payment"] = {"credit-card": {"enabled": True, "pay_balance": True}}
+        first_resp = self._checkout(data)
+        self.assertEqual(first_resp.status_code, status.HTTP_200_OK)
+        order_number = first_resp.data["number"]
+        order = Order.objects.get(number=order_number)
+        self.assertEqual(order.total_incl_tax, D("10.00"))
+        self.assertEqual(order.shipping_address.line1, "234 5th Ave")
+        _set_order_payment_declined(order, first_resp.wsgi_request)
+        # Hold a stale handle loaded while the order was Payment Declined
+        stale_order = Order.objects.get(number=order_number)
+        self.assertEqual(stale_order.status, "Payment Declined")
+        # Retry the order with a second item and a new shipping address
+        product2 = self._create_product(price=D("10.00"))
+        add_resp = self._add_to_basket(product2.id)
+        self.assertEqual(add_resp.status_code, status.HTTP_200_OK)
+        data["shipping_address"]["line1"] = "999 Broadway"
+        retry_resp = self._checkout(data)
+        self.assertEqual(retry_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(retry_resp.data["number"], order_number)
+        # Decline using the stale pre-retry handle; retry's updated fields must survive
+        _set_order_payment_declined(stale_order, retry_resp.wsgi_request)
+        fresh_order = Order.objects.get(number=order_number)
+        self.assertEqual(fresh_order.status, "Payment Declined")
+        self.assertEqual(fresh_order.total_incl_tax, D("20.00"))
+        self.assertEqual(fresh_order.shipping_address.line1, "999 Broadway")
+        self.assertEqual(stale_order.status, "Payment Declined")
+        self.assertEqual(stale_order.total_incl_tax, D("20.00"))
