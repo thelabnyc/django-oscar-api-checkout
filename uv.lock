@@ -481,7 +481,7 @@ dev = [
     { name = "sorl-thumbnail", specifier = "==13.5.0" },
     { name = "sphinx", marker = "python_full_version < '3.13'", specifier = "==9.1.1" },
     { name = "sphinx", marker = "python_full_version >= '3.13'", specifier = "==9.2.0" },
-    { name = "tox", specifier = "==4.67.18" },
+    { name = "tox", specifier = "==4.67.19" },
     { name = "tox-uv", specifier = ">=1.37.10" },
     { name = "types-psycopg2", specifier = ">=2.9.21.20261122,<3" },
     { name = "unittest-xml-reporting", specifier = "==4.0.0" },
@@ -1481,7 +1481,7 @@ wheels = [
 
 [[package]]
 name = "tox"
-version = "4.67.18"
+version = "4.67.19"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cachetools" },
@@ -1495,9 +1495,9 @@ dependencies = [
     { name = "tomli-w" },
     { name = "virtualenv" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/13/75/3832f5b6684b93720182ea77322c064b662595e92c1622d23ee06f169651/tox-4.67.18.tar.gz", hash = "sha256:9af60169ad702ea4c92167233da2c5d3f11828801f8e716508bb1fd83fd2e4c6", size = 518301, upload-time = "2026-12-01T18:48:11.195Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/11/26/240421818344660d304d5d66b2568ebbf9908a41be79a113050d1d393f0e/tox-4.67.19.tar.gz", hash = "sha256:b9e57faab4f49219f65551ceb13e8c2df827b0bd4069e9f9ed6d21b899674106", size = 518803, upload-time = "2026-12-01T22:21:45.717Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/b2/6a/7c4adec14dc1ac699c35a56d716762142f5baaacaf493d640b13b2780a94/tox-4.67.18-py3-none-any.whl", hash = "sha256:3ec62fb3cde765edab43bbe66778b343c571cc02e75100927325cf1634aa8c78", size = 396421, upload-time = "2026-12-01T18:48:09.236Z" },
+    { url = "https://files.pythonhosted.org/packages/ff/73/b2ae146a350059238a34091dba9a1c1795612a75101386082193a7b3f59d/tox-4.67.19-py3-none-any.whl", hash = "sha256:586fe6dbc9ead1b41b0d650c4e6c69a933bdba789598f65dd9e62bc1343d8f5a", size = 396491, upload-time = "2026-12-01T22:21:44.076Z" },
 ]
 
 [[package]]
