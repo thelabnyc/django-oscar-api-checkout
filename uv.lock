@@ -483,7 +483,7 @@ dev = [
     { name = "sphinx", marker = "python_full_version >= '3.13'", specifier = "==9.2.0" },
     { name = "tox", specifier = "==4.67.20" },
     { name = "tox-uv", specifier = ">=1.37.11" },
-    { name = "types-psycopg2", specifier = ">=2.9.21.20261204,<3" },
+    { name = "types-psycopg2", specifier = ">=2.9.21.20261205,<3" },
     { name = "unittest-xml-reporting", specifier = "==4.0.0" },
 ]
 
