@@ -1,5 +1,11 @@
 # Changes
 
+## v3.11.1 (2026-12-16)
+
+### Fix
+
+- restore offer and voucher state after payment declines
+
 ## v3.11.0 (2026-10-30)
 
 ### Feat
