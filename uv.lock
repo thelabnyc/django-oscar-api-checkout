@@ -433,7 +433,7 @@ wheels = [
 
 [[package]]
 name = "django-oscar-api-checkout"
-version = "3.11.0"
+version = "3.11.1"
 source = { editable = "." }
 dependencies = [
     { name = "django" },
@@ -481,8 +481,8 @@ dev = [
     { name = "sorl-thumbnail", specifier = "==13.5.0" },
     { name = "sphinx", marker = "python_full_version < '3.13'", specifier = "==9.1.1" },
     { name = "sphinx", marker = "python_full_version >= '3.13'", specifier = "==9.2.0" },
-    { name = "tox", specifier = "==4.68.4" },
-    { name = "tox-uv", specifier = ">=1.39.0" },
+    { name = "tox", specifier = "==4.69.0" },
+    { name = "tox-uv", specifier = ">=1.39.2" },
     { name = "types-psycopg2", specifier = ">=2.9.21.20261206,<3" },
     { name = "unittest-xml-reporting", specifier = "==4.0.0" },
 ]
@@ -1481,7 +1481,7 @@ wheels = [
 
 [[package]]
 name = "tox"
-version = "4.68.4"
+version = "4.69.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cachetools" },
@@ -1495,9 +1495,9 @@ dependencies = [
     { name = "tomli-w" },
     { name = "virtualenv" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/35/06/081ce5b8ec533c73415e49ff1d2cea6c965b448aa40b2e971ad4474e65fa/tox-4.68.4.tar.gz", hash = "sha256:4a93500ed1c70217ef6e77f32bbc692d81d3ae29fa9b14945ad99d4c4139f756", size = 588491, upload-time = "2026-12-13T02:51:01.386Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/6b/7b/cd249b3017e52c03ac38b146ff1e88144e3f829bf0e69322d38947921b06/tox-4.69.0.tar.gz", hash = "sha256:b06f2f14fc662310a5c4c88fc853393bad3e4189b0cc870f299c81ea08756558", size = 593462, upload-time = "2026-12-14T16:30:32.329Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/d4/66/019c62caf534708272cfdc7a65acc16d44ce5ea98007be5f145fe636adb5/tox-4.68.4-py3-none-any.whl", hash = "sha256:6733ebc9d69e75bae1a2b465b69ed2bc60eae2b5bd23b7e286eb536f0b00da30", size = 424696, upload-time = "2026-12-13T02:50:59.061Z" },
+    { url = "https://files.pythonhosted.org/packages/0b/9d/f41a72f21a18296bed33ad4c8862522902838545c19f63fe7f86530fac9c/tox-4.69.0-py3-none-any.whl", hash = "sha256:ed6e1d4b6518a0fe1cc2823db3371a453b0713c502cb6e5344f8ae40d3a3e87d", size = 426295, upload-time = "2026-12-14T16:30:30.649Z" },
 ]
 
 [[package]]
