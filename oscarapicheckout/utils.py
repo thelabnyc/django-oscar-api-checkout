@@ -601,6 +601,8 @@ class OrderUpdater:
                 request=request,
                 **kwargs,
             )
+            if not isinstance(order, Order):
+                raise TypeError("OrderCreator.create_order_model must return an Order instance")
 
             # Imported lazily to avoid a circular import when a project's
             # order.utils.OrderCreator subclasses OrderCreatorMixin.
