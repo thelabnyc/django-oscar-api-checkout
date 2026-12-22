@@ -481,8 +481,8 @@ dev = [
     { name = "sorl-thumbnail", specifier = "==13.5.0" },
     { name = "sphinx", marker = "python_full_version < '3.13'", specifier = "==9.1.1" },
     { name = "sphinx", marker = "python_full_version >= '3.13'", specifier = "==9.2.0" },
-    { name = "tox", specifier = "==4.70.0" },
-    { name = "tox-uv", specifier = ">=1.40.0" },
+    { name = "tox", specifier = "==4.71.0" },
+    { name = "tox-uv", specifier = ">=1.40.1" },
     { name = "types-psycopg2", specifier = ">=2.9.21.20261206,<3" },
     { name = "unittest-xml-reporting", specifier = "==4.0.0" },
 ]
@@ -1481,7 +1481,7 @@ wheels = [
 
 [[package]]
 name = "tox"
-version = "4.70.0"
+version = "4.71.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cachetools" },
@@ -1495,9 +1495,9 @@ dependencies = [
     { name = "tomli-w" },
     { name = "virtualenv" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/30/df/1618ad3fbfdc3d0d63beb87318aee896be9952503777d2d0b6b833a744e4/tox-4.70.0.tar.gz", hash = "sha256:d08a8a5d0f21687d9c31ebf94ad3b95e896e5102c94d10c660139c5c5bb42cf0", size = 598064, upload-time = "2026-12-17T23:59:05.981Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/b6/3a/ed1f6e5fc5a4e1d189d0a0a9992713f904e76d35cb50556a9dfe2b0e0d16/tox-4.71.0.tar.gz", hash = "sha256:85ec96088bcbbc02ba08f0c1b412fdb2d23d6e44d4fa6515c1c814d80ff5598c", size = 602387, upload-time = "2026-12-18T23:46:15.739Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/18/5d/9d4bd70bc6c01100da44cbb18486255ed21c110e427bc465c8c3bd6f47cf/tox-4.70.0-py3-none-any.whl", hash = "sha256:67daf2d03ff95a457b5226445418b8f42965f67787a825bb5d61a88de65e92d9", size = 428309, upload-time = "2026-12-17T23:59:04.54Z" },
+    { url = "https://files.pythonhosted.org/packages/42/51/a2f9e922dc4cd628b1433c343015343e822d97004f7eef7b44ab0a180706/tox-4.71.0-py3-none-any.whl", hash = "sha256:5b52bcbec5d7821e76574bdae2b979c2d2da99f88494a8f6971fd9ea7075d8fc", size = 430019, upload-time = "2026-12-18T23:46:13.772Z" },
 ]
 
 [[package]]
