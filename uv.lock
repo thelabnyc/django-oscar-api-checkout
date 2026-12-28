@@ -478,12 +478,12 @@ dev = [
     { name = "psycopg2-binary", specifier = "==2.9.13" },
     { name = "pyyaml", specifier = "==6.0.5" },
     { name = "ruff", specifier = ">=0.17.8" },
-    { name = "sorl-thumbnail", specifier = "==13.5.0" },
+    { name = "sorl-thumbnail", specifier = "==13.5.1" },
     { name = "sphinx", marker = "python_full_version < '3.13'", specifier = "==9.1.1" },
     { name = "sphinx", marker = "python_full_version >= '3.13'", specifier = "==9.2.0" },
     { name = "tox", specifier = "==4.71.1" },
     { name = "tox-uv", specifier = ">=1.40.1" },
-    { name = "types-psycopg2", specifier = ">=2.9.21.20261206,<3" },
+    { name = "types-psycopg2", specifier = ">=2.9.21.20261224,<3" },
     { name = "unittest-xml-reporting", specifier = "==4.0.0" },
 ]
 
@@ -1372,11 +1372,11 @@ wheels = [
 
 [[package]]
 name = "sorl-thumbnail"
-version = "13.5.0"
+version = "13.5.1"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/71/20/bcc5ba053a9850f9fc2cbb8c7a07871a3c5b21a1310342b7669ba4280120/sorl_thumbnail-13.5.0.tar.gz", hash = "sha256:7cf37e66844922cf454d04640072740deac7ce4a98db5df62ecd5bc4d9c61937", size = 773962, upload-time = "2026-11-15T00:03:03.134Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ec/56/52db78597e85c168a29a382f156768f1d016f8777d6ba78525f1812e69f4/sorl_thumbnail-13.5.1.tar.gz", hash = "sha256:89fd9eac116172399cf92d4c2393ab1acd29452514840ef0844048e0557accea", size = 776460, upload-time = "2026-12-23T00:15:54.116Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/cc/75/d519cd33ea7aa3bcc70d8cee8f3a9b1ade280d9366de2efa679b94ffd220/sorl_thumbnail-13.5.0-py3-none-any.whl", hash = "sha256:e8965d2f64bd1ee363951641b0fa2b0dd3535de380561171f8fe03c9ccc24b6a", size = 47472, upload-time = "2026-11-15T00:03:01.657Z" },
+    { url = "https://files.pythonhosted.org/packages/9c/51/2b6432c7d52a2bd3bb3fcac8fd221cbec8f178346ae0a215e86d8669c9dd/sorl_thumbnail-13.5.1-py3-none-any.whl", hash = "sha256:654b36debfb142aeab8db8651780d1de473c353f0596f389fe9997ecf8f2d635", size = 48308, upload-time = "2026-12-23T00:15:52.989Z" },
 ]
 
 [[package]]
@@ -1527,11 +1527,11 @@ wheels = [
 
 [[package]]
 name = "types-psycopg2"
-version = "2.9.21.20261206"
+version = "2.9.21.20261226"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/98/57/372a4f09a02b727eda0b8d933b15595641edaf2c219fccb47148f22fdab0/types_psycopg2-2.9.21.20261206.tar.gz", hash = "sha256:3e15a99387f71d395cb2b8b60022a403b4d7e077448ee3250ccfb38279f0ecf3", size = 28123, upload-time = "2026-12-06T09:35:32.461Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/49/77/d9625ed4d3eb5d15102e2f58b60809e5e1a6333bb48fc1acea0a325198cd/types_psycopg2-2.9.21.20261226.tar.gz", hash = "sha256:a27832bd84c32f12c1f76354de4b053c317d100aee092d45228601c131fb7400", size = 28192, upload-time = "2026-12-26T07:55:38.234Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/0f/27/916670b1564904b34b911d203c0f5c3a0a00b6d6ee9ed77756535bb2ce1e/types_psycopg2-2.9.21.20261206-py3-none-any.whl", hash = "sha256:8ff2bfe533f58c1c4df7f8ef6992284eaf0f90651cb69372a1d523096819ed32", size = 25055, upload-time = "2026-12-06T09:35:31.548Z" },
+    { url = "https://files.pythonhosted.org/packages/89/37/01f601ef05e77e500cea5d0c3eadf26d75a80660dcbb4dbf2adb54e49154/types_psycopg2-2.9.21.20261226-py3-none-any.whl", hash = "sha256:99d71f3f1019ce6024c4d3e626c1b2388e465320c7deff29f9b58dfbfb4c1993", size = 25082, upload-time = "2026-12-26T07:55:37.506Z" },
 ]
 
 [[package]]
